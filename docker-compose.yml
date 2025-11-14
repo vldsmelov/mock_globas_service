@@ -1,0 +1,12 @@
+services:
+  mock-globas:
+    build: .
+    image: mock-globas:latest
+    container_name: mock-globas
+    ports:
+      - "8002:8000"
+    restart: unless-stopped
+    # Uncomment to develop with live reload and local files mounted:
+    # volumes:
+    #   - ./:/app
+    # command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload

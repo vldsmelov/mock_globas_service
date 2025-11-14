@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"/>
+  <title>Mock Globas — поиск</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 2rem; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 1rem; margin-top: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+    label { display:block; font-size: 0.9rem; margin: 0.5rem 0 0.25rem; }
+    input { width: 100%; padding: 0.5rem; border-radius: 8px; border: 1px solid #ccc; }
+    button { padding: 0.6rem 1rem; border-radius: 10px; border: none; background: black; color: white; cursor: pointer; margin-top: 0.5rem; }
+    button:disabled { opacity: 0.5; }
+    .muted { color: #666; font-size: 0.9rem; }
+    .tag { display: inline-block; padding: 0.2rem 0.5rem; border-radius: 999px; background: #efefef; margin-right: 0.25rem; font-size: 0.8rem; }
+    .ok { background: #e6f6ec; }
+    .bad { background: #fdecea; }
+    .warn { background: #fff4e5; }
+    .score { font-weight: bold; font-size: 1.1rem; }
+    .table { width:100%; border-collapse: collapse; }
+    .table th, .table td { border: 1px solid #eee; padding: 0.4rem 0.5rem; text-align: left; }
+    .table th { background: #fafafa; }
+  </style>
+</head>
+<body>
+  <h1>Mock Globas</h1>
+  <p class="muted">Поиск по ИНН/ИИН или названию. Возвращает условную «оценку» и ответы по чек-листу.</p>
+
+  <div class="grid card">
+    <div>
+      <label>ИНН</label>
+      <input id="inn" placeholder="10 цифр"/>
+    </div>
+    <div>
+      <label>ИИН</label>
+      <input id="iin" placeholder="12 цифр"/>
+    </div>
+    <div>
+      <label>Название</label>
+      <input id="name" placeholder="Например: ООО «Альфа»"/>
+    </div>
+    <div>
+      <button id="searchBtn">Искать</button>
+    </div>
+  </div>
+
+  <div id="results"></div>
+
+<script>
+async function search() {
+  const inn = document.getElementById('inn').value.trim();
+  const iin = document.getElementById('iin').value.trim();
+  const name = document.getElementById('name').value.trim();
+  const params = new URLSearchParams();
+  if (inn) params.set('inn', inn);
+  if (iin) params.set('iin', iin);
+  if (name) params.set('name', name);
+  if (!inn && !iin && !name) {
+    alert('Заполните ИНН, ИИН или название');
+    return;
+  }
+  const res = await fetch('/api/search?' + params.toString());
+  const data = await res.json();
+  render(data);
+}
+document.getElementById('searchBtn').addEventListener('click', search);
+
+function tag(label, kind) {
+  return `<span class="tag ${kind||''}">${label}</span>`;
+}
+
+function render(resp) {
+  const root = document.getElementById('results');
+  root.innerHTML = '';
+  const h = document.createElement('div');
+  h.innerHTML = `<div class="muted">Найдено: ${resp.count}</div>`;
+  root.appendChild(h);
+
+  resp.results.forEach(r => {
+    const box = document.createElement('div');
+    box.className = 'card';
+    const risk = r.globas_score;
+    let riskTag = risk >= 80 ? tag('низкий риск', 'ok') : risk >= 50 ? tag('средний риск','warn') : tag('высокий риск','bad');
+    box.innerHTML = `
+      <div style="display:flex; justify-content: space-between; align-items: baseline;">
+        <div>
+          <div><strong>${r.name}</strong></div>
+          <div class="muted">ИНН: ${r.inn} · ИИН: ${r.iin} · ОГРН: ${r.ogrн}</div>
+          <div class="muted">Адрес: ${r.address}</div>
+          <div class="muted">Директор: ${r.director}</div>
+          <div class="score">Оценка: ${r.globas_score}/100 ${riskTag}</div>
+        </div>
+        <div>
+          <a href="/api/checklist/${r.id}" target="_blank">Чек-лист (JSON)</a>
+        </div>
+      </div>
+      <details style="margin-top:0.5rem;">
+        <summary>Показать ответы по чек-листу</summary>
+        ${renderChecklist(r.checklist)}
+      </details>
+    `;
+    root.appendChild(box);
+  });
+}
+
+function renderChecklist(cl) {
+  // Пункты, где «Да» = хорошо (OK)
+  const goodYes = [
+    "3_Совпадение_ИНН_ОГРН_адрес_директор",
+    "4_Срок_действия_компании_>=3лет",
+    "5_Достаточно_персонала",
+    "6_Наличие_сертификатов_лицензий",
+    "7_Наличие_активов"
+    // 11, 16, 18 здесь можно оставить или убрать — они отвечают «Имеется/Не имеется», а не «Да/Нет»
+  ];
+
+  // Пункты, где «Имеется» = хорошо (OK)
+  const goodExists = [
+    "11_Опыт_госконтрактов_за_3г",
+    "16_Доверенности_на_подписантов",
+    "18_Справка_ФНС_об_отсутствии_задолженности"
+  ];
+
+  const rows = Object.entries(cl).map(([k, v]) => {
+    let kind = 'warn';
+
+    // 1) «Да» для позитивных пунктов
+    if (goodYes.includes(k) && v === 'Да') {
+      kind = 'ok';
+
+    // 2) «Имеется» для позитивных exists-полей (11,16,18)
+    } else if (goodExists.includes(k) && v === 'Имеется') {
+      kind = 'ok';
+
+    // 3) Негативные сценарии, где «Да» — плохо
+    } else if (v === 'Да' || v === 'Зарегистрирован' || v === 'Состоит' || v === 'Выявляли') {
+      kind = 'bad';
+
+    // 4) Негативные сценарии, где «Нет» — хорошо
+    } else if (v === 'Нет' || v === 'Не зарегистрирован' || v === 'Не состоит' || v === 'Не выявляли') {
+      kind = 'ok';
+
+    // 5) Для наших goodExists полей «Не имеется» — это уже плохо
+    } else if (goodExists.includes(k) && v === 'Не имеется') {
+      kind = 'bad';
+    }
+
+    return `
+      <tr>
+        <td>${k.replaceAll('_', ' ')}</td>
+        <td>${v} ${tag(kind === 'ok' ? 'OK' : 'Внимание', kind)}</td>
+      </tr>`;
+  }).join('');
+
+  return `<table class="table"><thead><tr><th>Критерий</th><th>Ответ</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+</script>
+</body>
+</html>
